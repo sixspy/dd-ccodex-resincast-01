@@ -150,3 +150,92 @@
   border: 1px solid #ffb74d;
   border-radius: 14px;
 }
+
+/* resincast-01 真空闸口灯 */
+.rc-vac-card h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1.05rem;
+  color: #ffcc80;
+  display: flex;
+  align-items: baseline;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+}
+.rc-vac-recon {
+  font-size: 0.82rem;
+  font-weight: 400;
+  color: #ffe0b2;
+  opacity: 0.85;
+}
+.rc-vac-rule {
+  margin: 0 0 0.8rem;
+  font-size: 0.82rem;
+  color: #ffd180;
+}
+.rc-lamp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 0.6rem;
+}
+.rc-lamp-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid rgba(255, 183, 77, 0.22);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+  font-size: 0.85rem;
+  flex-wrap: wrap;
+}
+.rc-lamp {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: #6d5c3a;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+.rc-lamp-sm { width: 11px; height: 11px; }
+.rc-lamp.on-green {
+  background: #43a047;
+  box-shadow: 0 0 8px 2px rgba(67, 160, 71, 0.75);
+  border-color: #a5d6a7;
+}
+.rc-lamp.on-red {
+  background: #e53935;
+  box-shadow: 0 0 8px 2px rgba(229, 57, 53, 0.8);
+  border-color: #ef9a9a;
+  animation: rc-lamp-blink 1.6s ease-in-out infinite;
+}
+.rc-lamp.on-gray {
+  background: #5d5648;
+  box-shadow: none;
+}
+@keyframes rc-lamp-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+.rc-lamp-code { font-weight: 700; color: #fff8e1; min-width: 92px; }
+.rc-lamp-cav { color: #ffe0b2; min-width: 72px; }
+.rc-lamp-kpa { color: #ffcc80; font-variant-numeric: tabular-nums; min-width: 64px; }
+.rc-lamp-tag {
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  border: 1px solid transparent;
+}
+.rc-lamp-tag.tag-green {
+  color: #c8e6c9;
+  background: rgba(56, 142, 60, 0.28);
+  border-color: rgba(102, 187, 106, 0.55);
+}
+.rc-lamp-tag.tag-red {
+  color: #ffcdd2;
+  background: rgba(198, 40, 40, 0.28);
+  border-color: rgba(239, 83, 80, 0.6);
+}
+.rc-valve { font-size: 0.78rem; margin-left: auto; }
+.rc-valve.valve-open { color: #a5d6a7; }
+.rc-valve.valve-closed { color: #ef9a9a; }

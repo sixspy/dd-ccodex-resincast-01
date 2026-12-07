@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -130,10 +131,56 @@ CREATE TABLE IF NOT EXISTS job_timeline (
   at TEXT NOT NULL
 );
 
+-- resincast-01：权威真空表计读数（表针）。gate 以本表为准，
+-- 不接受请求体虚报，也没有任何“手托表针”写口（needle_held 恒为 0）。
+CREATE TABLE IF NOT EXISTS vacuum_gauges (
+  mold_id INTEGER PRIMARY KEY REFERENCES molds(id),
+  kpa REAL NOT NULL DEFAULT 0,
+  line_ready INTEGER NOT NULL DEFAULT 1,
+  needle_held INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'gauge',
+  updated_at TEXT NOT NULL
+);
+
+-- resincast-01：浇口阀执行态。真空不过线时保持“关闭”。
+CREATE TABLE IF NOT EXISTS pour_valves (
+  mold_id INTEGER PRIMARY KEY REFERENCES molds(id),
+  state TEXT NOT NULL DEFAULT '关闭',
+  last_kpa REAL DEFAULT NULL,
+  opened_at TEXT NOT NULL DEFAULT '',
+  opened_by TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON casting_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_claims_active ON mold_claims(mold_id, active);
 CREATE INDEX IF NOT EXISTS idx_bays_status ON cure_bays(status);
+CREATE INDEX IF NOT EXISTS idx_events_job_type ON pour_events(job_id, event_type);
+-- 同模具至多一条活动占用：争用双击的最终数据库兜底锁。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_active_unique
+  ON mold_claims(mold_id) WHERE active = 1;
 """
+
+
+@contextmanager
+def immediate_transaction(conn: sqlite3.Connection):
+    """把「核对 + 写入」收进一个立即取写锁的事务。
+
+    调用方连接若已在事务中（同一调用链内），则复用该事务且不代为提交/回滚；
+    否则由本上下文负责 BEGIN IMMEDIATE / COMMIT，异常时 ROLLBACK，
+    保证门禁失败时正式记录零增。
+    """
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except Exception:
+        if own:
+            conn.rollback()
+        raise
+    else:
+        if own:
+            conn.commit()
 
 
 def utc_now() -> str:
@@ -280,6 +327,22 @@ def _insert_sample(conn: sqlite3.Connection, row: dict[str, Any]) -> None:
     )
 
 
+def _insert_vacuum_gauge(conn: sqlite3.Connection, row: dict[str, Any]) -> None:
+    conn.execute(
+        """INSERT OR IGNORE INTO vacuum_gauges
+        (mold_id, kpa, line_ready, needle_held, source, updated_at)
+        VALUES (?,?,?,?,?,?)""",
+        (
+            row["mold_id"],
+            float(row["kpa"]),
+            int(row.get("line_ready", 1)),
+            int(row.get("needle_held", 0)),
+            row.get("source", "gauge"),
+            row["updated_at"],
+        ),
+    )
+
+
 def load_seed(conn: sqlite3.Connection, fixture_path: Path | None = None) -> None:
     path = fixture_path or FIXTURES
     if not path.exists():
@@ -299,6 +362,8 @@ def load_seed(conn: sqlite3.Connection, fixture_path: Path | None = None) -> Non
         _insert_job(conn, j)
     for s in data.get("hardness_samples", []):
         _insert_sample(conn, s)
+    for g in data.get("vacuum_gauges", []):
+        _insert_vacuum_gauge(conn, g)
     conn.commit()
 
 
@@ -308,6 +373,10 @@ def bootstrap(path: Path | None = None) -> sqlite3.Connection:
     n = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if n == 0:
         load_seed(conn)
+    # resincast-01：表计/阀态台账与历史开浇账的幂等补齐（甲口径）。
+    from backend.casting import vacuum as vacuum_svc
+
+    vacuum_svc.ensure_telemetry(conn)
     return conn
 
 

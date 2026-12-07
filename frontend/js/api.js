@@ -21,6 +21,7 @@ const RcApi = {
     return this.json('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) });
   },
   metrics() { return this.json('/api/metrics/summary'); },
+  vacuum() { return this.json('/api/vacuum/status'); },
   jobs(status) {
     const q = status ? `?status=${encodeURIComponent(status)}` : '';
     return this.json('/api/jobs' + q);

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from backend import actions_svc, ops_manual, ref_catalog, reports_svc
 from backend.casting import jobs as job_svc
+from backend.casting import vacuum as vacuum_svc
 from backend.config import APP_TITLE, APP_VERSION, static_root
 from backend.cure import bays as bay_svc
 from backend.cure import telemetry as cure_telemetry
@@ -38,14 +40,17 @@ import backend.open_cuts.trial_batch_retail_tag  # noqa: F401
 import backend.open_cuts.vacuum_gate_pour  # noqa: F401
 import backend.open_cuts.wrong_pour_scrap_or_shadow  # noqa: F401
 
-_conn: sqlite3.Connection | None = None
+# 每个请求工作线程持有自己的 SQLite 连接：并发双请求因此是真正的
+# 多连接争用，由 BEGIN IMMEDIATE + 部分唯一索引在库层串行化。
+_conn_local = threading.local()
 
 
 def conn() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
-        _conn = bootstrap()
-    return _conn
+    c = getattr(_conn_local, "conn", None)
+    if c is None:
+        c = bootstrap()
+        _conn_local.conn = c
+    return c
 
 
 app = FastAPI(title=APP_TITLE, version=APP_VERSION)
@@ -123,10 +128,11 @@ def api_metrics_summary(
     authorization: str | None = Header(None), x_token: str | None = Header(None),
 ):
     _user(authorization, x_token)
-    buckets = job_svc.metrics_buckets(conn())
-    bays = bay_svc.list_bays(conn())
+    c = conn()
+    buckets = job_svc.metrics_buckets(c)
+    bays = bay_svc.list_bays(c)
     busy_bays = sum(1 for b in bays if b["status"] != "空闲")
-    pails = pail_svc.list_pails(conn())
+    pails = pail_svc.list_pails(c)
     low_pails = sum(1 for p in pails if float(p["remain_kg"]) < 5)
     return {
         "ok": True,
@@ -137,9 +143,19 @@ def api_metrics_summary(
             "合格待出": buckets["release_ready"],
         },
         "buckets": buckets,
+        # resincast-01：真空灯与开浇账同口径对账（影子候浇不亮绿灯）。
+        "vacuum": vacuum_svc.reconciliation(c),
         "busy_bays": busy_bays,
         "low_pails": low_pails,
     }
+
+
+@app.get("/api/vacuum/status")
+def api_vacuum_status(
+    authorization: str | None = Header(None), x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    return {"ok": True, **vacuum_svc.reconciliation(conn())}
 
 
 @app.get("/api/jobs")

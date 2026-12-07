@@ -5,6 +5,7 @@ import sqlite3
 from typing import Any
 
 from backend.casting import jobs as job_svc
+from backend.casting import vacuum as vacuum_svc
 
 
 def daily_summary(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -15,10 +16,24 @@ def daily_summary(conn: sqlite3.Connection) -> dict[str, Any]:
     scrap = conn.execute(
         "SELECT COUNT(*) FROM casting_jobs WHERE status IN ('整模报废','影子隔离')"
     ).fetchone()[0]
+    recon = vacuum_svc.reconciliation(conn)
     return {
         "buckets": buckets,
         "trial_jobs": int(trials),
         "scrap_or_shadow": int(scrap),
+        # 报表侧真空闸账：未达线/影子候浇一律不计入已浇，杜绝报表假绿。
+        "vacuum": {
+            "redline_kpa": recon["redline_kpa"],
+            "poured_count": recon["poured_count"],
+            "poured_family_jobs": recon["poured_family_jobs"],
+            "shadow_count": recon["shadow_jobs"],
+            "scrap_count": recon["scrap_jobs"],
+            "under_line_open_jobs": recon["under_line_open_jobs"],
+            "noncompliant_poured_jobs": recon["noncompliant_poured_jobs"],
+            "green_lamps": recon["green_lamps"],
+            "red_lamps": recon["red_lamps"],
+            "consistent": recon["consistent"],
+        },
     }
 
 
@@ -67,6 +82,7 @@ def bay_heatmap(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def compose_shift_report(conn: sqlite3.Connection) -> dict[str, Any]:
     return {
         "summary": daily_summary(conn),
+        "vacuum_gate": vacuum_svc.reconciliation(conn),
         "molds": mold_utilization(conn),
         "pails": pail_turnover(conn),
         "bays": bay_heatmap(conn),

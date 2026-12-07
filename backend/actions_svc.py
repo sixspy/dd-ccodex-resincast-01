@@ -5,6 +5,7 @@ import sqlite3
 from typing import Any
 
 from backend.casting import jobs as job_svc
+from backend.casting import vacuum as vacuum_svc
 from backend.config import (
     JOB_STATUS_CURING,
     JOB_STATUS_DEMOLD,
@@ -14,7 +15,7 @@ from backend.config import (
     JOB_STATUS_SHADOW,
 )
 from backend.cure import bays as bay_svc
-from backend.db import utc_now
+from backend.db import immediate_transaction, utc_now
 from backend.inventory import pails as pail_svc
 from backend.rules import RuleError, require_non_empty, require_positive
 from backend import validators as vld
@@ -35,39 +36,45 @@ def claim_mold(
     job = job_svc.get_job(conn, job_id)
     if int(job["mold_id"]) != int(mold_id):
         raise RuleError("工单与模具不匹配")
-    active = conn.execute(
-        """
-        SELECT * FROM mold_claims
-        WHERE mold_id = ? AND active = 1 AND job_id <> ?
-        """,
-        (mold_id, job_id),
-    ).fetchone()
-    if active:
-        raise RuleError("同模具双路抢占用：已有活动占用")
-    own = conn.execute(
-        """
-        SELECT * FROM mold_claims
-        WHERE mold_id = ? AND job_id = ? AND active = 1
-        """,
-        (mold_id, job_id),
-    ).fetchone()
-    if own:
-        return {"ok": True, "claim_id": own["id"], "message": "已占用"}
-    now = utc_now()
-    cur = conn.execute(
-        """
-        INSERT INTO mold_claims (mold_id, job_id, lane, claimed_by, claimed_at, active)
-        VALUES (?,?,?,?,?,1)
-        """,
-        (mold_id, job_id, lane_val, operator, now),
-    )
-    conn.execute(
-        "UPDATE molds SET status = '占用', last_job_id = ? WHERE id = ?",
-        (job_id, mold_id),
-    )
-    job_svc.append_timeline(conn, job_id, "占模", f"模具 {mold['mold_code']} 车道 {lane_val}")
-    conn.commit()
-    return {"ok": True, "claim_id": cur.lastrowid}
+    try:
+        # 「先查后插」收进 BEGIN IMMEDIATE：同模并发占用在此串行化；
+        # 部分唯一索引 idx_claims_active_unique 作为最终兜底锁。
+        with immediate_transaction(conn):
+            active = conn.execute(
+                """
+                SELECT * FROM mold_claims
+                WHERE mold_id = ? AND active = 1 AND job_id <> ?
+                """,
+                (mold_id, job_id),
+            ).fetchone()
+            if active:
+                raise RuleError("同模具双路抢占用：已有活动占用")
+            own = conn.execute(
+                """
+                SELECT * FROM mold_claims
+                WHERE mold_id = ? AND job_id = ? AND active = 1
+                """,
+                (mold_id, job_id),
+            ).fetchone()
+            if own:
+                return {"ok": True, "claim_id": own["id"], "message": "已占用"}
+            now = utc_now()
+            cur = conn.execute(
+                """
+                INSERT INTO mold_claims (mold_id, job_id, lane, claimed_by, claimed_at, active)
+                VALUES (?,?,?,?,?,1)
+                """,
+                (mold_id, job_id, lane_val, operator, now),
+            )
+            conn.execute(
+                "UPDATE molds SET status = '占用', last_job_id = ? WHERE id = ?",
+                (job_id, mold_id),
+            )
+            job_svc.append_timeline(conn, job_id, "占模", f"模具 {mold['mold_code']} 车道 {lane_val}")
+            return {"ok": True, "claim_id": cur.lastrowid}
+    except sqlite3.IntegrityError as e:
+        # 并发双击撞部分唯一索引：按争抢失败处理，绝不双双占成。
+        raise RuleError("同模具双路抢占用：已有活动占用") from e
 
 
 def release_mold_claim(conn: sqlite3.Connection, job_id: int, operator: str) -> None:
@@ -105,27 +112,44 @@ def start_pour(
     mold = conn.execute("SELECT * FROM molds WHERE id = ?", (job["mold_id"],)).fetchone()
     if not mold:
         raise RuleError("模具不存在")
-    if not int(mold["vacuum_line_ok"]):
-        raise RuleError("真空未达线禁开浇注")
-    vac = vld.check_vacuum_reading(require_positive(vacuum_kpa, "真空度读数无效"))
-    claim = conn.execute(
-        "SELECT id FROM mold_claims WHERE job_id = ? AND active = 1", (job_id,)
-    ).fetchone()
-    if not claim:
-        raise RuleError("须先占模具再开浇注")
-    if not clamp_ok or not int(mold["clamp_sensor_ok"]):
-        raise RuleError("模具未合模到位禁开浇注")
-    now = utc_now()
-    conn.execute(
-        """
-        UPDATE casting_jobs
-        SET status = ?, vacuum_kpa = ?, clamp_ok = 1, updated_at = ?, operator = ?
-        WHERE id = ?
-        """,
-        (JOB_STATUS_POURING, vac, now, operator, job_id),
-    )
-    job_svc.append_timeline(conn, job_id, "开浇注", f"真空 {vac} kPa")
-    conn.commit()
+    # 请求报数先做正数校验；红线核对与权威表计核对都在下方同一事务内完成。
+    reported = require_positive(vacuum_kpa, "真空度读数无效")
+
+    # 甲口径：开浇许可 + 真空表针过线核对 + 正式开浇落账收进同一事务。
+    # 任一门禁失败 → 回滚，正式开浇记录（工单状态/开浇账行/阀态/时间线）零改。
+    with immediate_transaction(conn):
+        locked_mold = conn.execute(
+            "SELECT * FROM molds WHERE id = ?", (mold["id"],)
+        ).fetchone()
+        # 第一道：请求上报读数本身须过 85 红线（字段级闸门）。
+        vld.check_vacuum_reading(reported)
+        # 终判：以权威表计 vacuum_gauges 为准（防手托表针/虚报），返回落账读数。
+        vac = vacuum_svc.evaluate_gate(conn, locked_mold, reported)
+        claim = conn.execute(
+            "SELECT id FROM mold_claims WHERE job_id = ? AND active = 1", (job_id,)
+        ).fetchone()
+        if not claim:
+            raise RuleError("须先占模具再开浇注")
+        if not clamp_ok or not int(locked_mold["clamp_sensor_ok"]):
+            raise RuleError("模具未合模到位禁开浇注")
+        now = utc_now()
+        conn.execute(
+            """
+            UPDATE casting_jobs
+            SET status = ?, vacuum_kpa = ?, clamp_ok = 1, updated_at = ?, operator = ?
+            WHERE id = ?
+            """,
+            (JOB_STATUS_POURING, vac, now, operator, job_id),
+        )
+        job_svc.append_timeline(conn, job_id, "开浇注", f"真空 {vac:g} kPa 过线核对，浇口阀开启")
+        vacuum_svc.record_open(
+            conn,
+            mold_id=int(locked_mold["id"]),
+            job_id=job_id,
+            kpa=vac,
+            operator=operator,
+            now=now,
+        )
     return job_svc.get_job(conn, job_id)
 
 

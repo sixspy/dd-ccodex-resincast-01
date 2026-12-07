@@ -9,6 +9,7 @@ createApp({
       user: null,
       tab: 'dash',
       tiles: {},
+      vacuum: { lamps: [] },
       busyBays: 0,
       lowPails: 0,
       jobs: [],
@@ -42,6 +43,7 @@ createApp({
       this.flash = '';
       const m = await RcApi.metrics();
       this.tiles = m.tiles;
+      this.vacuum = m.vacuum || { lamps: [] };
       this.busyBays = m.busy_bays;
       this.lowPails = m.low_pails;
       const j = await RcApi.jobs();
@@ -103,7 +105,7 @@ createApp({
         </header>
         <div v-if="flash" :class="['rc-flash', flashErr ? 'err' : 'ok']">{{ flash }}</div>
         <metric-dashboard v-show="tab==='dash'" :tiles="tiles" :busy-bays="busyBays" :low-pails="lowPails"
-          @open-pour="openPour" @open-claim="openClaim" />
+          :vacuum="vacuum" @open-pour="openPour" @open-claim="openClaim" />
         <jobs-desk v-show="tab==='jobs'" :items="jobs" />
         <cure-desk v-show="tab==='cure'" :items="bays" />
         <inventory-desk v-show="tab==='inv'" :items="pails" />
@@ -113,7 +115,7 @@ createApp({
           <div class="rc-modal">
             <h2>开浇注</h2>
             <div class="rc-field"><label>工单ID</label><input type="number" v-model.number="pourForm.job_id" /></div>
-            <div class="rc-field"><label>真空 kPa</label><input type="number" v-model.number="pourForm.vacuum_kpa" /></div>
+            <div class="rc-field"><label>真空表读数 kPa（红线 85；以表计采集为准，不得手托表针）</label><input type="number" v-model.number="pourForm.vacuum_kpa" /></div>
             <div class="rc-field"><label>合模到位</label><input type="checkbox" v-model="pourForm.clamp_ok" /></div>
             <button class="rc-btn-primary" @click="submitPour">确认浇注</button>
             <button class="rc-btn-ghost" @click="closeModal">取消</button>
